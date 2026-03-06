@@ -391,6 +391,58 @@ input::placeholder { color: var(--text-muted); }
 .results-error em { color: var(--pink); font-style: normal; }
 
 ::-webkit-scrollbar { width: 0; }
+
+/* ── RESULT TABS ── */
+.result-tabs { display:flex; gap:4px; }
+.rtab {
+  background:none; border:1px solid transparent; border-radius:6px;
+  padding:5px 12px; color:var(--text-muted); font-family:'DM Mono',monospace;
+  font-size:10px; letter-spacing:0.1em; text-transform:uppercase; cursor:pointer;
+  display:flex; align-items:center; gap:6px; transition:all var(--t);
+}
+.rtab:hover { color:var(--pink); border-color:var(--border); }
+.rtab.active { color:var(--pink); border-color:var(--pink-dim); background:var(--pink-faint); }
+
+/* ── SUMMARIZE BTN ── */
+.summarize-btn {
+  background:none; border:1px solid var(--border); border-radius:6px;
+  padding:5px 12px; color:var(--text-muted); font-family:'DM Mono',monospace;
+  font-size:10px; letter-spacing:0.1em; cursor:pointer;
+  display:flex; align-items:center; gap:6px; transition:all var(--t);
+}
+.summarize-btn:hover { color:var(--pink); border-color:var(--pink-dim); background:var(--pink-faint); }
+.summarize-btn.loading { color:var(--pink); border-color:var(--pink-dim); }
+
+/* ── AI SUMMARY CARD ── */
+.summary-card {
+  background:var(--surface); border:1px solid var(--pink-dim);
+  border-radius:10px; overflow:hidden;
+}
+.summary-header {
+  display:flex; align-items:center; gap:8px;
+  padding:8px 14px; border-bottom:1px solid var(--border);
+  font-size:10px; letter-spacing:0.12em; text-transform:uppercase; color:var(--pink);
+}
+.summary-body {
+  padding:14px 18px; font-size:12px; color:var(--beige-dim);
+  line-height:1.9; letter-spacing:0.03em;
+}
+
+/* ── IMAGE GRID ── */
+.img-grid {
+  width:100%; max-width:720px; flex:1;
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr));
+  gap:10px; overflow:hidden; align-content:start;
+}
+.img-tile {
+  border-radius:8px; overflow:hidden; cursor:pointer;
+  border:1px solid var(--border); background:var(--surface2);
+  transition:border-color var(--t), transform var(--t);
+  aspect-ratio:4/3;
+}
+.img-tile:hover { border-color:var(--pink-dim); transform:translateY(-2px); }
+.img-tile img { width:100%; height:100%; object-fit:cover; display:block; }
+.img-tile-ph { width:100%; height:100%; display:flex; align-items:center; justify-content:center; color:var(--text-muted); font-size:22px; }
 </style>
 </head>
 <body>
@@ -465,13 +517,29 @@ input::placeholder { color: var(--text-muted); }
           </button>
         </div>
         <div class="results-meta">
-          <span class="results-info" id="resultsInfo"></span>
-          <button class="back-btn" onclick="showHome()">
-            <i class="fa-solid fa-arrow-left"></i> home
-          </button>
+          <div style="display:flex;align-items:center;gap:14px;">
+            <div class="result-tabs">
+              <button class="rtab active" id="rtab-web"    onclick="setResultTab('web')"><i class="fa-solid fa-globe"></i> web</button>
+              <button class="rtab"        id="rtab-images" onclick="setResultTab('images')"><i class="fa-regular fa-image"></i> images</button>
+            </div>
+            <div class="engine-row" id="engineRowResults" style="margin-top:0;"></div>
+          </div>
+          <div style="display:flex;align-items:center;gap:14px;">
+            <span class="results-info" id="resultsInfo"></span>
+            <button class="summarize-btn" id="summarize-btn" onclick="doSummarize()"><i class="fa-solid fa-wand-magic-sparkles"></i> summarize</button>
+            <button class="back-btn" onclick="showHome()"><i class="fa-solid fa-arrow-left"></i> home</button>
+          </div>
+        </div>
+      </div>
+      <!-- AI SUMMARY -->
+      <div id="ai-summary" style="display:none;width:100%;max-width:720px;margin-bottom:12px;flex-shrink:0;">
+        <div class="summary-card">
+          <div class="summary-header"><i class="fa-solid fa-wand-magic-sparkles" style="color:var(--pink);font-size:11px;"></i> <span>ai summary</span><button onclick="document.getElementById('ai-summary').style.display='none'" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:11px;margin-left:auto;">✕</button></div>
+          <div class="summary-body" id="summary-body"></div>
         </div>
       </div>
       <div class="results-list" id="resultsList"></div>
+      <div class="img-grid"   id="imgGrid" style="display:none;"></div>
       <div class="pagination" id="pagination"></div>
     </div>
   </main>
@@ -550,11 +618,16 @@ function setEngine(id) {
 //  SEARCH
 // ════════════════════════════════════
 const PROXY = 'https://real-proxy.netlify.app/.netlify/functions/search';
+window.ANTHROPIC_KEY = localStorage.getItem('rf_anthropic_key') || '';
 
 async function doSearch(page) {
-  const q = (document.getElementById('q').value || document.getElementById('q2').value).trim();
+  // always read from whichever input is visible
+  const inHome    = document.getElementById('q').value.trim();
+  const inResults = document.getElementById('q2').value.trim();
+  const q = (inResults || inHome).trim();
   if (!q) return;
 
+  // keep both inputs in sync
   document.getElementById('q').value  = q;
   document.getElementById('q2').value = q;
 
@@ -562,6 +635,8 @@ async function doSearch(page) {
   currentPage  = page;
   showResults();
   renderSkeleton();
+  // clear summary when new search starts
+  document.getElementById('ai-summary').style.display = 'none';
 
   try {
     const url = `${PROXY}?q=${encodeURIComponent(q)}&engine=${activeEngine}&page=${page}`;
@@ -715,6 +790,10 @@ function renderResultsList(results, total, q, page) {
     </div>`).join('');
 
   renderPagination(page, total);
+
+  // store results for summarize
+  window._lastResults = results;
+  window._lastQuery   = q;
 }
 
 function renderPagination(page, total) {
@@ -822,6 +901,12 @@ function saveNewFav() {
 function showResults() {
   document.getElementById('view-home').style.display = 'none';
   document.getElementById('view-results').classList.add('active');
+  // render engine row in results too
+  const row = document.getElementById('engineRowResults');
+  if (row) row.innerHTML = ENGINES.map(e =>
+    `<button class="engine-pill${e.id===activeEngine?' active':''}"
+      onclick="setEngine('${e.id}')">${e.label}</button>`
+  ).join('');
 }
 function showHome() {
   document.getElementById('view-results').classList.remove('active');
@@ -858,6 +943,103 @@ function toast(msg, pink=false) {
   const t = document.getElementById('toast');
   t.textContent = msg; t.className = 'toast show'+(pink?' pink':'');
   setTimeout(() => t.className='toast', 2500);
+}
+
+// ════════════════════════════════════
+//  RESULT TABS
+// ════════════════════════════════════
+let activeTab = 'web';
+
+function setResultTab(tab) {
+  activeTab = tab;
+  document.getElementById('rtab-web').classList.toggle('active', tab === 'web');
+  document.getElementById('rtab-images').classList.toggle('active', tab === 'images');
+  document.getElementById('resultsList').style.display = tab === 'web' ? '' : 'none';
+  document.getElementById('imgGrid').style.display     = tab === 'images' ? '' : 'none';
+  document.getElementById('pagination').style.display  = tab === 'web' ? '' : 'none';
+  if (tab === 'images' && currentQuery) doImageSearch(currentQuery);
+}
+
+// ════════════════════════════════════
+//  IMAGE SEARCH (via Serper images endpoint)
+// ════════════════════════════════════
+async function doImageSearch(q) {
+  const grid = document.getElementById('imgGrid');
+  grid.innerHTML = Array.from({length:12}).map(() =>
+    `<div class="img-tile"><div class="img-tile-ph skeleton" style="width:100%;height:100%;"></div></div>`
+  ).join('');
+
+  try {
+    const url = `${PROXY}?q=${encodeURIComponent(q)}&engine=${activeEngine}&page=1&type=images`;
+    const res  = await fetch(url);
+    const json = await res.json();
+    const imgs = json.images || [];
+    if (!imgs.length) {
+      grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text-muted);font-size:11px;">no images found</div>`;
+      return;
+    }
+    grid.innerHTML = imgs.map(img => `
+      <div class="img-tile" onclick="openUrl('${esc(img.link || img.imageUrl || '')}')">
+        <img src="${esc(img.imageUrl || img.thumbnailUrl || '')}"
+          onerror="this.parentElement.innerHTML='<div class=\'img-tile-ph\'><i class=\'fa-regular fa-image\'></i></div>'"
+          alt="${esc(img.title || '')}" loading="lazy">
+      </div>`).join('');
+  } catch(e) {
+    grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--red);font-size:11px;">${esc(e.message)}</div>`;
+  }
+}
+
+// ════════════════════════════════════
+//  AI SUMMARIZE
+// ════════════════════════════════════
+async function doSummarize() {
+  const results = window._lastResults || [];
+  const q       = window._lastQuery   || currentQuery;
+  if (!results.length) { toast('search something first'); return; }
+
+  const btn = document.getElementById('summarize-btn');
+  btn.classList.add('loading');
+  btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> summarizing…';
+
+  const summaryEl = document.getElementById('ai-summary');
+  const bodyEl    = document.getElementById('summary-body');
+  summaryEl.style.display = 'flex';
+  summaryEl.style.flexDirection = 'column';
+  bodyEl.innerHTML = '<span class="skeleton" style="display:block;height:12px;width:80%;margin-bottom:8px;"></span><span class="skeleton" style="display:block;height:12px;width:60%;"></span>';
+
+  try {
+    const context = results.slice(0,6).map((r,i) =>
+      `[${i+1}] ${r.title}\n${r.desc}\nURL: ${r.url}`
+    ).join('\n\n');
+
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': window.ANTHROPIC_KEY || '',
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify({
+        model: 'claude-haiku-4-5-20251001',
+        max_tokens: 300,
+        messages: [{
+          role: 'user',
+          content: `Summarize what the web says about: "${q}"\n\nTop results:\n${context}\n\nWrite 2-3 sentences. Be concise and factual. No bullet points.`,
+        }],
+      }),
+    });
+
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error?.message || `api error ${res.status}`);
+    const text = json.content?.[0]?.text || 'no summary generated';
+    bodyEl.textContent = text;
+  } catch(e) {
+    bodyEl.innerHTML = `<span style="color:var(--red);">${esc(e.message)}</span><br><span style="color:var(--text-muted);font-size:10px;">add your Anthropic API key via the settings to enable summaries</span>`;
+  }
+
+  btn.classList.remove('loading');
+  btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i> summarize';
 }
 
 // ════════════════════════════════════
