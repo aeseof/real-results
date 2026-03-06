@@ -505,11 +505,11 @@ input::placeholder { color: var(--text-muted); }
 //  SEARCH ENGINES
 // ════════════════════════════════════
 const ENGINES = [
-  { id: 'brave',   label: 'brave',   api: 'brave'   },
-  { id: 'ddg',     label: 'ddg',     api: 'ddg'     },
-  { id: 'wiki',    label: 'wiki',    api: 'wiki'    },
+  { id: 'google',     label: 'google',     },
+  { id: 'bing',       label: 'bing',       },
+  { id: 'britannica', label: 'britannica', },
 ];
-let activeEngine = localStorage.getItem('rf_engine') || 'brave';
+let activeEngine = localStorage.getItem('rf_engine') || 'google';
 let currentQuery = '';
 let currentPage  = 1;
 const PER_PAGE   = 8;
@@ -548,12 +548,14 @@ async function doSearch(page) {
   try {
     let results, total;
 
-    if (activeEngine === 'wiki') {
-      ({ results, total } = await searchWiki(q, page));
-    } else if (activeEngine === 'brave') {
-      ({ results, total } = await searchBrave(q, page));
+    if (activeEngine === 'google') {
+      ({ results, total } = await searchGoogle(q, page));
+    } else if (activeEngine === 'bing') {
+      ({ results, total } = await searchBing(q, page));
+    } else if (activeEngine === 'britannica') {
+      ({ results, total } = await searchBritannica(q, page));
     } else {
-      ({ results, total } = await searchDDG(q, page));
+      ({ results, total } = await searchGoogle(q, page));
     }
 
     renderResultsList(results, total, q, page);
@@ -562,23 +564,95 @@ async function doSearch(page) {
   }
 }
 
-// ── BRAVE (via brave search scrape / public API) ──
-async function searchBrave(q, page) {
+// ── PROXY ──
+const MY_PROXY = url => `https://boyouproxy.netlify.app/.netlify/functions/proxy?url=${encodeURIComponent(url)}`;
+
+// ── GOOGLE search ──
+async function searchGoogle(q, page) {
   const offset = (page - 1) * PER_PAGE;
-  // Use DuckDuckGo HTML as fallback with brave-style display
-  return await searchDDG(q, page);
+  const googleUrl = `https://www.google.com/search?q=${encodeURIComponent(q)}&start=${offset}&num=${PER_PAGE}`;
+  const res = await fetch(MY_PROXY(googleUrl));
+  if (!res.ok) throw new Error('search failed — proxy unreachable');
+  const html = await res.text();
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, 'text/html');
+  const results = [];
+  doc.querySelectorAll('div.g, div[data-hveid]').forEach(el => {
+    const titleEl = el.querySelector('h3');
+    const linkEl  = el.querySelector('a[href]');
+    const descEl  = el.querySelector('div[style*="-webkit-line-clamp"], span.aCOpRe, div.VwiC3b, div[data-sncf]');
+    if (!titleEl || !linkEl) return;
+    const href = linkEl.getAttribute('href') || '';
+    if (!href.startsWith('http') && !href.startsWith('/url')) return;
+    const realUrl = href.startsWith('/url') ? new URL('https://google.com'+href).searchParams.get('q') || href : href;
+    if (!realUrl || realUrl.includes('google.com')) return;
+    results.push({
+      title: titleEl.textContent?.trim() || '',
+      desc:  descEl?.textContent?.trim()  || '',
+      url:   realUrl,
+    });
+  });
+  return { results: results.slice(0, PER_PAGE), total: results.length >= PER_PAGE ? page * PER_PAGE + PER_PAGE : results.length };
 }
 
-// ── DUCKDUCKGO HTML scrape via allorigins ──
+// ── BING search ──
+async function searchBing(q, page) {
+  const offset = (page - 1) * PER_PAGE;
+  const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(q)}&first=${offset + 1}`;
+  const res = await fetch(MY_PROXY(bingUrl));
+  if (!res.ok) throw new Error('search failed — proxy unreachable');
+  const html = await res.text();
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, 'text/html');
+  const results = [];
+  doc.querySelectorAll('li.b_algo').forEach(el => {
+    const titleEl = el.querySelector('h2 a, h2');
+    const descEl  = el.querySelector('p, .b_caption p');
+    if (!titleEl) return;
+    const href = titleEl.getAttribute('href') || titleEl.querySelector('a')?.getAttribute('href') || '';
+    results.push({
+      title: titleEl.textContent?.trim() || '',
+      desc:  descEl?.textContent?.trim()  || '',
+      url:   href,
+    });
+  });
+  return { results: results.slice(0, PER_PAGE), total: results.length >= PER_PAGE ? page * PER_PAGE + PER_PAGE : results.length };
+}
+
+// ── BRITANNICA search ──
+async function searchBritannica(q, page) {
+  const offset = (page - 1) * PER_PAGE;
+  const britUrl = `https://www.britannica.com/search?query=${encodeURIComponent(q)}&page=${page}`;
+  const res = await fetch(MY_PROXY(britUrl));
+  if (!res.ok) throw new Error('search failed — proxy unreachable');
+  const html = await res.text();
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, 'text/html');
+  const results = [];
+  doc.querySelectorAll('.search-results li, .md-result, article.card').forEach(el => {
+    const titleEl = el.querySelector('a[href], h2, h3');
+    const descEl  = el.querySelector('p, .description, .abstract');
+    if (!titleEl) return;
+    const href = titleEl.getAttribute('href') || titleEl.querySelector('a')?.getAttribute('href') || '';
+    const url  = href.startsWith('http') ? href : 'https://www.britannica.com' + href;
+    results.push({
+      title: titleEl.textContent?.trim() || '',
+      desc:  descEl?.textContent?.trim()  || '',
+      url,
+    });
+  });
+  return { results: results.slice(0, PER_PAGE), total: results.length >= PER_PAGE ? page * PER_PAGE + PER_PAGE : results.length };
+}
+
+// ── DDG fallback (kept for internal use) ──
 async function searchDDG(q, page) {
   const offset = (page - 1) * PER_PAGE;
   const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}&s=${offset}&dc=${offset+1}&v=l&o=json&api=/d.js`;
-  const proxy  = `https://api.allorigins.win/get?url=${encodeURIComponent(ddgUrl)}`;
-  const res = await fetch(proxy);
-  if (!res.ok) throw new Error('search failed — try again');
-  const json = await res.json();
+  const res = await fetch(MY_PROXY(ddgUrl));
+  if (!res.ok) throw new Error('search failed — proxy unreachable');
+  const html = await res.text();
   const parser = new DOMParser();
-  const doc = parser.parseFromString(json.contents, 'text/html');
+  const doc = parser.parseFromString(html, 'text/html');
   const items = doc.querySelectorAll('.result');
   const results = [];
   items.forEach(item => {
