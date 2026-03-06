@@ -500,6 +500,23 @@ input::placeholder { color: var(--text-muted); }
 
 <div class="toast" id="toast"></div>
 
+<!-- DEBUG PANEL -->
+<div id="debug-panel" style="display:none;position:fixed;bottom:0;left:0;right:0;z-index:99999;
+  background:#0a0908;border-top:1px solid #2a2724;font-family:'DM Mono',monospace;font-size:11px;">
+  <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 16px;border-bottom:1px solid #2a2724;">
+    <span style="color:#e8a0b0;letter-spacing:0.1em;text-transform:uppercase;font-size:10px;">debug console</span>
+    <div style="display:flex;gap:10px;">
+      <button onclick="clearDebug()" style="background:none;border:none;color:#7a7570;cursor:pointer;font-family:'DM Mono',monospace;font-size:10px;letter-spacing:0.08em;">clear</button>
+      <button onclick="toggleDebug()" style="background:none;border:none;color:#7a7570;cursor:pointer;font-family:'DM Mono',monospace;font-size:10px;letter-spacing:0.08em;">close</button>
+    </div>
+  </div>
+  <div id="debug-log" style="padding:10px 16px;max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;"></div>
+</div>
+<button onclick="toggleDebug()" id="debug-toggle"
+  style="position:fixed;bottom:20px;right:20px;z-index:99998;background:#161513;border:1px solid #2a2724;
+  color:#7a7570;border-radius:6px;padding:6px 12px;font-family:'DM Mono',monospace;font-size:10px;
+  letter-spacing:0.1em;cursor:pointer;transition:all 0.2s;">debug</button>
+
 <script>
 // ════════════════════════════════════
 //  SEARCH ENGINES
@@ -571,9 +588,14 @@ const MY_PROXY = url => `https://boyouproxy.netlify.app/.netlify/functions/proxy
 async function searchGoogle(q, page) {
   const offset = (page - 1) * PER_PAGE;
   const googleUrl = `https://www.google.com/search?q=${encodeURIComponent(q)}&start=${offset}&num=${PER_PAGE}`;
-  const res = await fetch(MY_PROXY(googleUrl));
-  if (!res.ok) throw new Error('search failed — proxy unreachable');
+  const proxyUrl = MY_PROXY(googleUrl);
+  dbg('google fetch', proxyUrl, 'info');
+  const res = await fetch(proxyUrl);
+  dbg('google status', res.status, res.ok ? 'ok' : 'err');
+  if (!res.ok) throw new Error('search failed — proxy unreachable ('+res.status+')');
   const html = await res.text();
+  dbg('google html length', html.length + ' chars', html.length > 100 ? 'ok' : 'err');
+  dbg('google html snippet', html.slice(0, 200), 'info');
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, 'text/html');
   const results = [];
@@ -592,6 +614,7 @@ async function searchGoogle(q, page) {
       url:   realUrl,
     });
   });
+  dbg('google results found', results.length, results.length ? 'ok' : 'warn');
   return { results: results.slice(0, PER_PAGE), total: results.length >= PER_PAGE ? page * PER_PAGE + PER_PAGE : results.length };
 }
 
@@ -599,9 +622,14 @@ async function searchGoogle(q, page) {
 async function searchBing(q, page) {
   const offset = (page - 1) * PER_PAGE;
   const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(q)}&first=${offset + 1}`;
-  const res = await fetch(MY_PROXY(bingUrl));
-  if (!res.ok) throw new Error('search failed — proxy unreachable');
+  const proxyUrl = MY_PROXY(bingUrl);
+  dbg('bing fetch', proxyUrl, 'info');
+  const res = await fetch(proxyUrl);
+  dbg('bing status', res.status, res.ok ? 'ok' : 'err');
+  if (!res.ok) throw new Error('search failed — proxy unreachable ('+res.status+')');
   const html = await res.text();
+  dbg('bing html length', html.length + ' chars', html.length > 100 ? 'ok' : 'err');
+  dbg('bing html snippet', html.slice(0, 200), 'info');
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, 'text/html');
   const results = [];
@@ -616,6 +644,7 @@ async function searchBing(q, page) {
       url:   href,
     });
   });
+  dbg('bing results found', results.length, results.length ? 'ok' : 'warn');
   return { results: results.slice(0, PER_PAGE), total: results.length >= PER_PAGE ? page * PER_PAGE + PER_PAGE : results.length };
 }
 
@@ -623,9 +652,14 @@ async function searchBing(q, page) {
 async function searchBritannica(q, page) {
   const offset = (page - 1) * PER_PAGE;
   const britUrl = `https://www.britannica.com/search?query=${encodeURIComponent(q)}&page=${page}`;
-  const res = await fetch(MY_PROXY(britUrl));
-  if (!res.ok) throw new Error('search failed — proxy unreachable');
+  const proxyUrl = MY_PROXY(britUrl);
+  dbg('britannica fetch', proxyUrl, 'info');
+  const res = await fetch(proxyUrl);
+  dbg('britannica status', res.status, res.ok ? 'ok' : 'err');
+  if (!res.ok) throw new Error('search failed — proxy unreachable ('+res.status+')');
   const html = await res.text();
+  dbg('britannica html length', html.length + ' chars', html.length > 100 ? 'ok' : 'err');
+  dbg('britannica html snippet', html.slice(0, 200), 'info');
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, 'text/html');
   const results = [];
@@ -641,6 +675,7 @@ async function searchBritannica(q, page) {
       url,
     });
   });
+  dbg('britannica results found', results.length, results.length ? 'ok' : 'warn');
   return { results: results.slice(0, PER_PAGE), total: results.length >= PER_PAGE ? page * PER_PAGE + PER_PAGE : results.length };
 }
 
@@ -872,6 +907,28 @@ function toast(msg, pink=false) {
   const t = document.getElementById('toast');
   t.textContent = msg; t.className = 'toast show'+(pink?' pink':'');
   setTimeout(() => t.className='toast', 2500);
+}
+
+// ════════════════════════════════════
+//  DEBUG
+// ════════════════════════════════════
+let debugOpen = false;
+function toggleDebug() {
+  debugOpen = !debugOpen;
+  document.getElementById('debug-panel').style.display = debugOpen ? 'block' : 'none';
+  document.getElementById('debug-toggle').style.color = debugOpen ? 'var(--pink)' : 'var(--text-muted)';
+}
+function clearDebug() { document.getElementById('debug-log').innerHTML = ''; }
+function dbg(label, data, type='info') {
+  const log = document.getElementById('debug-log');
+  const colors = { info: '#7a7570', ok: '#e8a0b0', err: '#e88a8a', warn: '#e8dfd0' };
+  const entry = document.createElement('div');
+  entry.style.cssText = `color:${colors[type]||colors.info};line-height:1.6;border-bottom:1px solid #1e1c1a;padding-bottom:4px;word-break:break-all;`;
+  const time = new Date().toLocaleTimeString('en',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  entry.innerHTML = `<span style="color:#4a4742;">[${time}]</span> <span style="color:${colors[type]};">${label}</span>${data ? ': ' + (typeof data === 'object' ? JSON.stringify(data).slice(0,300) : String(data).slice(0,300)) : ''}`;
+  log.appendChild(entry);
+  log.scrollTop = log.scrollHeight;
+  console.log(`[${label}]`, data);
 }
 
 // ════════════════════════════════════
