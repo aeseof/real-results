@@ -522,9 +522,9 @@ input::placeholder { color: var(--text-muted); }
 //  SEARCH ENGINES
 // ════════════════════════════════════
 const ENGINES = [
-  { id: 'google',     label: 'google',     },
-  { id: 'bing',       label: 'bing',       },
-  { id: 'britannica', label: 'britannica', },
+  { id: 'google',     label: 'google',     url: q => `https://www.google.com/search?q=${encodeURIComponent(q)}&num=10` },
+  { id: 'bing',       label: 'bing',       url: q => `https://www.bing.com/search?q=${encodeURIComponent(q)}` },
+  { id: 'britannica', label: 'britannica', url: q => `https://www.britannica.com/search?query=${encodeURIComponent(q)}` },
 ];
 let activeEngine = localStorage.getItem('rf_engine') || 'google';
 let currentQuery = '';
@@ -549,11 +549,33 @@ function setEngine(id) {
 // ════════════════════════════════════
 //  SEARCH
 // ════════════════════════════════════
+// hidden iframe for scraping
+let scrapeFrame = null;
+function getScrapeFrame() {
+  if (scrapeFrame) return scrapeFrame;
+  scrapeFrame = document.createElement('iframe');
+  scrapeFrame.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1280px;height:900px;opacity:0;pointer-events:none;';
+  scrapeFrame.sandbox = 'allow-scripts allow-same-origin';
+  document.body.appendChild(scrapeFrame);
+  return scrapeFrame;
+}
+
+async function loadInFrame(url) {
+  return new Promise((resolve, reject) => {
+    const frame = getScrapeFrame();
+    const timeout = setTimeout(() => reject(new Error('page load timed out')), 12000);
+    frame.onload = () => { clearTimeout(timeout); resolve(frame); };
+    frame.onerror = () => { clearTimeout(timeout); reject(new Error('frame load error')); };
+    const engine = ENGINES.find(e => e.id === activeEngine);
+    // Route through proxy
+    frame.src = `https://boyouproxy.netlify.app/.netlify/functions/proxy?url=${encodeURIComponent(url)}`;
+  });
+}
+
 async function doSearch(page) {
   const q = (document.getElementById('q').value || document.getElementById('q2').value).trim();
   if (!q) return;
 
-  // Sync both inputs
   document.getElementById('q').value  = q;
   document.getElementById('q2').value = q;
 
@@ -563,131 +585,94 @@ async function doSearch(page) {
   renderSkeleton();
 
   try {
-    let results, total;
+    const engine = ENGINES.find(e => e.id === activeEngine);
+    const searchUrl = engine.url(q) + (activeEngine === 'google' ? `&start=${(page-1)*PER_PAGE}` : activeEngine === 'bing' ? `&first=${(page-1)*PER_PAGE+1}` : `&page=${page}`);
 
-    if (activeEngine === 'google') {
-      ({ results, total } = await searchGoogle(q, page));
-    } else if (activeEngine === 'bing') {
-      ({ results, total } = await searchBing(q, page));
-    } else if (activeEngine === 'britannica') {
-      ({ results, total } = await searchBritannica(q, page));
-    } else {
-      ({ results, total } = await searchGoogle(q, page));
+    dbg('loading url', searchUrl, 'info');
+    const frame = await loadInFrame(searchUrl);
+    const doc = frame.contentDocument || frame.contentWindow.document;
+    dbg('frame title', doc.title, 'ok');
+    dbg('frame body length', doc.body?.innerHTML?.length + ' chars', 'info');
+
+    let results = [];
+    if (activeEngine === 'google') results = parseGoogle(doc);
+    else if (activeEngine === 'bing') results = parseBing(doc);
+    else if (activeEngine === 'britannica') results = parseBritannica(doc);
+
+    dbg('results parsed', results.length, results.length ? 'ok' : 'warn');
+    if (results.length === 0) {
+      // Log some class names to help debug
+      const classes = [...doc.querySelectorAll('[class]')].slice(0,20).map(el=>el.className.split(' ')[0]).filter(Boolean);
+      dbg('sample classes', classes.join(', '), 'warn');
     }
 
-    renderResultsList(results, total, q, page);
+    const total = results.length >= PER_PAGE ? page * PER_PAGE + PER_PAGE : results.length;
+    renderResultsList(results.slice(0, PER_PAGE), total, q, page);
   } catch(e) {
+    dbg('error', e.message, 'err');
     renderError(e.message);
   }
 }
 
-// ── PROXY ──
-const MY_PROXY = url => `https://boyouproxy.netlify.app/.netlify/functions/proxy?url=${encodeURIComponent(url)}`;
-
-// ── GOOGLE search ──
-async function searchGoogle(q, page) {
-  const offset = (page - 1) * PER_PAGE;
-  const googleUrl = `https://www.google.com/search?q=${encodeURIComponent(q)}&start=${offset}&num=${PER_PAGE}`;
-  const proxyUrl = MY_PROXY(googleUrl);
-  dbg('google fetch', proxyUrl, 'info');
-  const res = await fetch(proxyUrl);
-  dbg('google status', res.status, res.ok ? 'ok' : 'err');
-  if (!res.ok) throw new Error('search failed — proxy unreachable ('+res.status+')');
-  const html = await res.text();
-  dbg('google html length', html.length + ' chars', html.length > 100 ? 'ok' : 'err');
-  dbg('google html snippet', html.slice(0, 200), 'info');
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(html, 'text/html');
+// ── PARSERS ──
+function parseGoogle(doc) {
   const results = [];
-  doc.querySelectorAll('div.g, div[data-hveid]').forEach(el => {
+  // Try multiple selector strategies
+  const containers = doc.querySelectorAll('div.g, div.tF2Cxc, div.MjjYud > div, div[data-hveid] > div > div');
+  containers.forEach(el => {
     const titleEl = el.querySelector('h3');
     const linkEl  = el.querySelector('a[href]');
-    const descEl  = el.querySelector('div[style*="-webkit-line-clamp"], span.aCOpRe, div.VwiC3b, div[data-sncf]');
+    const descEl  = el.querySelector('div.VwiC3b, div[style*="line-clamp"], span.aCOpRe, div[data-sncf="1"], div[data-sncf="2"]');
     if (!titleEl || !linkEl) return;
-    const href = linkEl.getAttribute('href') || '';
-    if (!href.startsWith('http') && !href.startsWith('/url')) return;
-    const realUrl = href.startsWith('/url') ? new URL('https://google.com'+href).searchParams.get('q') || href : href;
-    if (!realUrl || realUrl.includes('google.com')) return;
-    results.push({
-      title: titleEl.textContent?.trim() || '',
-      desc:  descEl?.textContent?.trim()  || '',
-      url:   realUrl,
-    });
+    let href = linkEl.getAttribute('href') || '';
+    if (href.startsWith('/url')) {
+      try { href = new URL('https://google.com' + href).searchParams.get('q') || href; } catch {}
+    }
+    if (!href.startsWith('http')) return;
+    if (href.includes('google.com')) return;
+    const title = titleEl.textContent?.trim();
+    if (!title || title.length < 3) return;
+    if (results.find(r => r.url === href)) return;
+    results.push({ title, desc: descEl?.textContent?.trim() || '', url: href });
   });
-  dbg('google results found', results.length, results.length ? 'ok' : 'warn');
-  return { results: results.slice(0, PER_PAGE), total: results.length >= PER_PAGE ? page * PER_PAGE + PER_PAGE : results.length };
+  return results;
 }
 
-// ── BING search ──
-async function searchBing(q, page) {
-  const offset = (page - 1) * PER_PAGE;
-  const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(q)}&first=${offset + 1}`;
-  const proxyUrl = MY_PROXY(bingUrl);
-  dbg('bing fetch', proxyUrl, 'info');
-  const res = await fetch(proxyUrl);
-  dbg('bing status', res.status, res.ok ? 'ok' : 'err');
-  if (!res.ok) throw new Error('search failed — proxy unreachable ('+res.status+')');
-  const html = await res.text();
-  dbg('bing html length', html.length + ' chars', html.length > 100 ? 'ok' : 'err');
-  dbg('bing html snippet', html.slice(0, 200), 'info');
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(html, 'text/html');
+function parseBing(doc) {
   const results = [];
   doc.querySelectorAll('li.b_algo').forEach(el => {
-    const titleEl = el.querySelector('h2 a, h2');
-    const descEl  = el.querySelector('p, .b_caption p');
+    const titleEl = el.querySelector('h2 a');
+    const descEl  = el.querySelector('.b_caption p, p');
     if (!titleEl) return;
-    const href = titleEl.getAttribute('href') || titleEl.querySelector('a')?.getAttribute('href') || '';
-    results.push({
-      title: titleEl.textContent?.trim() || '',
-      desc:  descEl?.textContent?.trim()  || '',
-      url:   href,
-    });
+    const href = titleEl.getAttribute('href') || '';
+    if (!href.startsWith('http')) return;
+    results.push({ title: titleEl.textContent?.trim() || '', desc: descEl?.textContent?.trim() || '', url: href });
   });
-  dbg('bing results found', results.length, results.length ? 'ok' : 'warn');
-  return { results: results.slice(0, PER_PAGE), total: results.length >= PER_PAGE ? page * PER_PAGE + PER_PAGE : results.length };
+  return results;
 }
 
-// ── BRITANNICA search ──
-async function searchBritannica(q, page) {
-  const offset = (page - 1) * PER_PAGE;
-  const britUrl = `https://www.britannica.com/search?query=${encodeURIComponent(q)}&page=${page}`;
-  const proxyUrl = MY_PROXY(britUrl);
-  dbg('britannica fetch', proxyUrl, 'info');
-  const res = await fetch(proxyUrl);
-  dbg('britannica status', res.status, res.ok ? 'ok' : 'err');
-  if (!res.ok) throw new Error('search failed — proxy unreachable ('+res.status+')');
-  const html = await res.text();
-  dbg('britannica html length', html.length + ' chars', html.length > 100 ? 'ok' : 'err');
-  dbg('britannica html snippet', html.slice(0, 200), 'info');
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(html, 'text/html');
+function parseBritannica(doc) {
   const results = [];
-  doc.querySelectorAll('.search-results li, .md-result, article.card').forEach(el => {
-    const titleEl = el.querySelector('a[href], h2, h3');
-    const descEl  = el.querySelector('p, .description, .abstract');
-    if (!titleEl) return;
-    const href = titleEl.getAttribute('href') || titleEl.querySelector('a')?.getAttribute('href') || '';
-    const url  = href.startsWith('http') ? href : 'https://www.britannica.com' + href;
-    results.push({
-      title: titleEl.textContent?.trim() || '',
-      desc:  descEl?.textContent?.trim()  || '',
-      url,
-    });
+  doc.querySelectorAll('.search-result, .md-result, li[class*="result"], article').forEach(el => {
+    const linkEl  = el.querySelector('a[href]');
+    const titleEl = el.querySelector('h2, h3, .title, [class*="title"]') || linkEl;
+    const descEl  = el.querySelector('p, .description, [class*="desc"], [class*="abstract"]');
+    if (!linkEl || !titleEl) return;
+    let href = linkEl.getAttribute('href') || '';
+    if (!href.startsWith('http')) href = 'https://www.britannica.com' + href;
+    results.push({ title: titleEl.textContent?.trim() || '', desc: descEl?.textContent?.trim() || '', url: href });
   });
-  dbg('britannica results found', results.length, results.length ? 'ok' : 'warn');
-  return { results: results.slice(0, PER_PAGE), total: results.length >= PER_PAGE ? page * PER_PAGE + PER_PAGE : results.length };
+  return results;
 }
 
-// ── DDG fallback (kept for internal use) ──
-async function searchDDG(q, page) {
-  const offset = (page - 1) * PER_PAGE;
-  const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}&s=${offset}&dc=${offset+1}&v=l&o=json&api=/d.js`;
-  const res = await fetch(MY_PROXY(ddgUrl));
-  if (!res.ok) throw new Error('search failed — proxy unreachable');
-  const html = await res.text();
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(html, 'text/html');
+// placeholder so nothing else breaks
+async function searchDDG(q, page) { return { results: [], total: 0 }; }
+function extractDDGUrl(h) { return h; }
+// dummy so old ref doesn't break
+async function searchWiki(q,page){
+  return { results: [], total: 0 };
+}
+function _oldSearchWiki_unused(doc){
   const items = doc.querySelectorAll('.result');
   const results = [];
   items.forEach(item => {
