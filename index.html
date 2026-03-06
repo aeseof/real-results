@@ -549,28 +549,7 @@ function setEngine(id) {
 // ════════════════════════════════════
 //  SEARCH
 // ════════════════════════════════════
-// hidden iframe for scraping
-let scrapeFrame = null;
-function getScrapeFrame() {
-  if (scrapeFrame) return scrapeFrame;
-  scrapeFrame = document.createElement('iframe');
-  scrapeFrame.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1280px;height:900px;opacity:0;pointer-events:none;';
-  scrapeFrame.sandbox = 'allow-scripts allow-same-origin';
-  document.body.appendChild(scrapeFrame);
-  return scrapeFrame;
-}
-
-async function loadInFrame(url) {
-  return new Promise((resolve, reject) => {
-    const frame = getScrapeFrame();
-    const timeout = setTimeout(() => reject(new Error('page load timed out')), 12000);
-    frame.onload = () => { clearTimeout(timeout); resolve(frame); };
-    frame.onerror = () => { clearTimeout(timeout); reject(new Error('frame load error')); };
-    const engine = ENGINES.find(e => e.id === activeEngine);
-    // Route through proxy
-    frame.src = `https://boyouproxy.netlify.app/.netlify/functions/proxy?url=${encodeURIComponent(url)}`;
-  });
-}
+const PROXY = 'https://real-proxy.netlify.app/.netlify/functions/search';
 
 async function doSearch(page) {
   const q = (document.getElementById('q').value || document.getElementById('q2').value).trim();
@@ -585,29 +564,16 @@ async function doSearch(page) {
   renderSkeleton();
 
   try {
-    const engine = ENGINES.find(e => e.id === activeEngine);
-    const searchUrl = engine.url(q) + (activeEngine === 'google' ? `&start=${(page-1)*PER_PAGE}` : activeEngine === 'bing' ? `&first=${(page-1)*PER_PAGE+1}` : `&page=${page}`);
+    const url = `${PROXY}?q=${encodeURIComponent(q)}&engine=${activeEngine}&page=${page}`;
+    dbg('fetching', url, 'info');
+    const res  = await fetch(url);
+    const json = await res.json();
+    dbg('status', res.status, res.ok ? 'ok' : 'err');
 
-    dbg('loading url', searchUrl, 'info');
-    const frame = await loadInFrame(searchUrl);
-    const doc = frame.contentDocument || frame.contentWindow.document;
-    dbg('frame title', doc.title, 'ok');
-    dbg('frame body length', doc.body?.innerHTML?.length + ' chars', 'info');
+    if (!res.ok) throw new Error(json.error || 'search failed');
+    dbg('results', json.results?.length, json.results?.length ? 'ok' : 'warn');
 
-    let results = [];
-    if (activeEngine === 'google') results = parseGoogle(doc);
-    else if (activeEngine === 'bing') results = parseBing(doc);
-    else if (activeEngine === 'britannica') results = parseBritannica(doc);
-
-    dbg('results parsed', results.length, results.length ? 'ok' : 'warn');
-    if (results.length === 0) {
-      // Log some class names to help debug
-      const classes = [...doc.querySelectorAll('[class]')].slice(0,20).map(el=>el.className.split(' ')[0]).filter(Boolean);
-      dbg('sample classes', classes.join(', '), 'warn');
-    }
-
-    const total = results.length >= PER_PAGE ? page * PER_PAGE + PER_PAGE : results.length;
-    renderResultsList(results.slice(0, PER_PAGE), total, q, page);
+    renderResultsList(json.results || [], json.results?.length >= 8 ? page * 10 + 10 : json.results?.length, q, page);
   } catch(e) {
     dbg('error', e.message, 'err');
     renderError(e.message);
